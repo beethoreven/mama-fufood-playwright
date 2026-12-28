@@ -39,6 +39,7 @@ const BREAKS = [
   { what: '登出時等後端等到 75 秒', part: 'web', file: ADMIN, from: 'timeoutMs: 10000, session', to: 'timeoutMs: 75000, session', cases: ['ADM-50'], why: /你的資料只在你手上/ },
   { what: '快取沒更新也不說', part: 'web', file: ADMIN, from: 'message("已儲存" + (r.cache_reloaded ? "" : CACHE_STALE)', to: 'message("已儲存"', cases: ['ADM-14'], why: /已儲存/ },
   { what: '長字串不換行', part: 'web', file: 'css/style.css', from: '.card p { overflow-wrap: anywhere; }', to: '', cases: ['ADM-13'], why: /要左右捲動的地方/ },
+  { what: '頁首的長帳號不換行', part: 'web', file: 'css/style.css', from: '#who { overflow-wrap: anywhere; }', to: '', cases: ['ADM-13'], why: /要左右捲動的地方/ },
   { what: '手機寬度還是用表格', part: 'web', file: 'css/style.css', from: '@media (max-width: 880px) {', to: '@media (max-width: 300px) {', cases: ['ADM-13'], why: /每一列排成一塊/ },
   { what: '排成一塊時沒寫欄位的名稱', part: 'web', file: 'css/style.css', from: '.console .cell-label { display: inline;', to: '.console .cell-label { display: none;', cases: ['ADM-13'], why: /「排序」/ },
   // ── 公用資料 ──

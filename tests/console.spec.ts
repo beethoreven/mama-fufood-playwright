@@ -275,11 +275,12 @@ test('每個欄位都有名稱', { tag: '@ADM-13' }, async ({ page, mff }) => {
 
 test('窄的螢幕每一列排成一塊，不用左右捲動，每一欄都看得到', { tag: '@ADM-13' }, async ({ page, mff }) => {
   const admin = await mff.admin();
-  const address = `${'verylongname'.repeat(3)}@example.com`;
+  // 中間沒有可以換行的地方。登入的也是這個帳號，頁首會寫出來。
+  const address = `${'verylongname'.repeat(4)}@example.com`;
   await admin.do('POST', '/admins', { email: address, note: '備註'.repeat(30) });
   for (const add of [admin.group('最長六個字的'), admin.food(1, '長名稱'), admin.unit('四個字的')]) await add;
   await (await mff.phone(MEI)).sent({ description: `沒有空白的長字串${'x'.repeat(200)}`, device_model: 'Model-'.repeat(12) });
-  await enterConsole(page, mff);
+  await enterConsole(page, mff, address);
   const main = page.getByRole('main');
   const seen = (text: string) => main.getByText(text).filter({ visible: true }).first();
   const wants: [Tab, string[]][] = [
