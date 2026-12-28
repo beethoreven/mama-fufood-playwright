@@ -14,6 +14,9 @@
 | `service/serve.py` | 用後端的原始碼開一份拋棄式的後端，附假的 Google 登入與假的 GitHub |
 | `database.ts` | 測試前開一份暫存的 Postgres，測完關掉、刪掉 |
 | `build.ts` | 記下測的是哪一版 |
+| `test_plan.md` | 測試計畫：規格的每一條用什麼確認、每個案例的步驟和預期結果 |
+| `tools/test_report.mjs` | 測完之後執行 `node tools/test_report.mjs`，把每一條規格和結果對在一起，寫成 `test_report.md` |
+| `tools/break_check.mjs` | 故意弄壞程式的複本，確認案例抓得到 |
 
 ### 測試碰不到真正的資料
 
@@ -71,4 +74,5 @@ npm run report
 ```
 
 - Run one group with `npm test -- tests/catalog.spec.ts`, or one case with `npm test -- -g "@ADM-54"`. Failures are never retried.
+- `test_plan.md` (in Chinese) lists how each requirement is checked. After a run, `node tools/test_report.mjs` writes `test_report.md`, which matches every requirement with its result; `tools/break_check.mjs` breaks a copy of the code on purpose to confirm the tests notice.
 - `WORKERS` sets how many run at once (default 4). `WEB_DIR` and `BACKEND_DIR` point the tests at other copies of the site and the backend; `PGBIN` says where Postgres is when it isn't Homebrew's.
