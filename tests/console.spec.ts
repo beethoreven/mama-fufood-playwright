@@ -273,27 +273,46 @@ test('每個欄位都有名稱', { tag: '@ADM-13' }, async ({ page, mff }) => {
   expect(unnamed).toEqual([]);
 });
 
-test('窄的螢幕整頁不用左右捲動，放不下的表格在自己的框裡捲動', { tag: '@ADM-13' }, async ({ page, mff }) => {
+test('窄的螢幕每一列排成一塊，不用左右捲動，每一欄都看得到', { tag: '@ADM-13' }, async ({ page, mff }) => {
   const admin = await mff.admin();
   const address = `${'verylongname'.repeat(3)}@example.com`;
   await admin.do('POST', '/admins', { email: address, note: '備註'.repeat(30) });
+  for (const add of [admin.group('最長六個字的'), admin.food(1, '長名稱'), admin.unit('四個字的')]) await add;
   await (await mff.phone(MEI)).sent({ description: `沒有空白的長字串${'x'.repeat(200)}`, device_model: 'Model-'.repeat(12) });
   await enterConsole(page, mff);
-  await page.setViewportSize({ width: 360, height: 800 });
-  for (const name of [...TABS.slice(1), TABS[0]]) {
-    await openTab(page, name);
-    if (name === '意見回饋') await openReport(page, '沒有空白的長字串');
-    const { width, tables } = await page.evaluate(() => ({
-      width: document.documentElement.scrollWidth,
-      tables: [...document.querySelectorAll('main table')].filter((table) => table.getClientRects().length).map((table) => {
-        let box: HTMLElement | null = table.parentElement;
-        while (box && box.tagName !== 'MAIN' && !['auto', 'scroll'].includes(getComputedStyle(box).overflowX)) box = box.parentElement;
-        const fits = table.getBoundingClientRect().right <= window.innerWidth;
-        return fits || (box !== null && box.tagName !== 'MAIN' && box.getBoundingClientRect().right <= window.innerWidth);
-      }),
-    }));
-    expect.soft(width, `${name}：整頁的寬度`).toBeLessThanOrEqual(360);
-    expect.soft(tables, `${name}：每個表格都放得下，或在自己的框裡捲動`).not.toContain(false);
+  const main = page.getByRole('main');
+  const seen = (text: string) => main.getByText(text).filter({ visible: true }).first();
+  const wants: [Tab, string[]][] = [
+    ['App 版本', []],
+    ['意見回饋', ['提供建議', '新的', '沒有空白的長字串', '3.10.0', 'Model-', 'GMT+8']],
+    ['管理員', [address, '備註備註', '移除', '環境變數設定']],
+    ['操作紀錄', [ADMIN, '新增管理員', address, '成功', 'GMT+8']],
+    ['系統', []],
+    ['公用資料', ['排序', '停用', '預設', '已發布', '刪除']],
+  ];
+  const titles = main.getByRole('columnheader').filter({ visible: true });
+  await openTab(page, '管理員');
+  await page.setViewportSize({ width: 881, height: 800 });
+  await expect(titles, '881：還是表格').toHaveCount(3);
+  for (const width of [880, 360]) {
+    await page.setViewportSize({ width, height: 800 });
+    for (const [name, texts] of wants) {
+      await openTab(page, name);
+      await expect(titles, `${width}：${name}每一列排成一塊`).toHaveCount(0);
+      for (const text of texts) await expect(seen(text), `${width}：${name}的「${text}」`).toBeVisible();
+      if (name === '公用資料') {
+        for (const field of ['名稱', '圖示', '排序', '分組', '停用', '預設']) await expect(main.getByLabel(field, { exact: true }).first(), `${width}：${field}的欄位`).toBeVisible();
+        await expect(main.getByText('分組', { exact: true }).filter({ visible: true }).nth(1), `${width}：食材的分組旁邊寫出名稱`).toBeVisible();
+      }
+      if (name === '意見回饋') {
+        await seen('沒有空白的長字串').click();
+        await expect(opened(page)).toBeVisible();
+      }
+      const wide = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll('main, main *')]
+        .filter((e) => e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0 && (e === document.documentElement || ['auto', 'scroll'].includes(getComputedStyle(e).overflowX)))
+        .map((e) => `${e.tagName}.${e.className} ${e.scrollWidth} > ${e.clientWidth}`));
+      expect.soft(wide, `${width}：${name}要左右捲動的地方`).toEqual([]);
+    }
   }
 });
 

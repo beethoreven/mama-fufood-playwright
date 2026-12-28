@@ -285,6 +285,27 @@ test('別的儲存完成，不會清掉正在打的字', { tag: '@ADM-23' }, asy
   await expect.poll(async () => (await admin.draft()).foods.slice(0, 2).map((food) => food.name)).toEqual(['甲粥', '乙粥']);
 });
 
+test('正在打字的欄位自己被拒絕，離開之後畫面照樣換成新的', { tag: '@ADM-23' }, async ({ page, mff }) => {
+  await enterConsole(page, mff);
+  const name = (id: number) => item(page, '食材', id).name;
+  await (await mff.admin()).do('PATCH', '/foods/3', { name: '丙粥' });
+  const letGo = stall(mff.relay, (method) => method === 'PATCH');
+  await name(1).fill('甲粥');
+  await name(2).click();
+  await name(2).press('ControlOrMeta+a');
+  await page.keyboard.type('四個字的');
+  const redrawn = page.waitForResponse((reply) => reply.url().endsWith('/api/admin/overview'));
+  letGo();
+  await (await redrawn).finished();
+  await settle(page);
+  await expect(name(3), '還在打字，先不換').not.toHaveValue('丙粥');
+  await name(2).press('Tab');
+  await expect(page.getByText('食材名稱最多 3 個字')).toBeVisible();
+  await expect(name(3), '離開之後換成新的').toHaveValue('丙粥');
+  await expect(name(2)).toHaveValue('四個字的');
+  await expect(name(2), '標出來').toHaveAttribute('aria-invalid', 'true');
+});
+
 test('還在存的修改與被拒絕的文字，別的儲存完成後也還在', { tag: '@ADM-23' }, async ({ page, mff }) => {
   const admin = await mff.admin();
   await enterConsole(page, mff);
