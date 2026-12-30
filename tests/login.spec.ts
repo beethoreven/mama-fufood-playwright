@@ -4,7 +4,7 @@ import { FAKE_GOOGLE } from './service.ts';
 test('不是管理員的帳號登入，沒有任何作用', { tag: '@WEB-14' }, async ({ page, mff }) => {
   await page.goto(mff.site.url);
   await signIn(page, OUTSIDER);
-  await expect(page.getByText('已登入。這個帳號不是管理員，網站上沒有其他功能。')).toBeVisible();
+  await expect(page.getByText('已登入。這個帳號不是管理員。要看自己的紀錄，請按「看我的紀錄」。')).toBeVisible();
   await expect(consoleLink(page)).toBeHidden();
   expect(await kept(page)).toEqual([]);
 

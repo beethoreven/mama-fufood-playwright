@@ -3,7 +3,7 @@
 import { expect, test as base, type APIRequestContext, type APIResponse, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { gzipSync } from 'node:zlib';
-import { BackendProcess, Relay, Site, type Rule } from './service.ts';
+import { BackendProcess, Drive, Relay, Site, type CloudFile, type Rule } from './service.ts';
 
 export { expect };
 
@@ -101,12 +101,13 @@ export class Mff {
   #port = 0;
   #contexts: APIRequestContext[] = [];
 
-  constructor(readonly site: Site, readonly relay: Relay, readonly backend: BackendProcess, readonly requests: Requests) {}
+  constructor(readonly site: Site, readonly relay: Relay, readonly drive: Drive, readonly backend: BackendProcess, readonly requests: Requests) {}
 
   async open(): Promise<void> {
     this.#port = (await this.backend.ask<{ port: number }>({ do: 'reset' })).port;
     Object.assign(this.relay, { seen: [], rule: () => undefined, target: this.#port });
     Object.assign(this.site, { seen: [], rule: () => undefined, files: {}, config: {} });
+    this.drive.reset();
   }
 
   async close(): Promise<void> { for (const context of this.#contexts) await context.dispose(); }
@@ -224,7 +225,7 @@ type Fixtures = {
   /** 另外一個人的瀏覽器（登入狀態各自獨立）。 */
   visitor: () => Promise<Page>;
 };
-type Shared = { stage: { site: Site; relay: Relay; backend: BackendProcess } };
+type Shared = { stage: { site: Site; relay: Relay; drive: Drive; backend: BackendProcess } };
 
 /** 瀏覽器連到這台電腦以外的網址，還有網頁裡沒有接住的程式錯誤，都記下來。 */
 function watch(context: BrowserContext, outside: string[]): void {
@@ -238,17 +239,20 @@ function watch(context: BrowserContext, outside: string[]): void {
 export const test = base.extend<Fixtures, Shared>({
   stage: [async ({}, use) => {
     const relay = new Relay();
-    const site = new Site(relay);
+    const drive = new Drive();
+    const site = new Site(relay, drive);
     await relay.open();
+    await drive.open();
     await site.open();
     const backend = new BackendProcess(site.origin);
-    await use({ site, relay, backend });
+    await use({ site, relay, drive, backend });
     await backend.end();
     await site.close();
     await relay.close();
+    await drive.close();
   }, { scope: 'worker' }],
   mff: [async ({ stage, playwright }, use) => {
-    const mff = new Mff(stage.site, stage.relay, stage.backend, playwright.request);
+    const mff = new Mff(stage.site, stage.relay, stage.drive, stage.backend, playwright.request);
     await mff.open();
     await use(mff);
     await mff.close();
@@ -309,6 +313,35 @@ export async function signIn(page: Page, email: string): Promise<void> {
 
 /** 這個瀏覽器替網站存著的全部東西。 */
 export const kept = (page: Page): Promise<string[]> => page.evaluate(() => Object.values({ ...localStorage, ...sessionStorage }));
+
+// ---------------------------------------------------------------- 看雲端的備份
+
+/** 雲端硬碟裡的一個檔案，跟 App 上傳的一樣。 */
+export const cloudFile = (name: string, body: unknown, props: Record<string, string> = {}, hidden = true): CloudFile => ({
+  id: `file-${randomUUID()}`, name, hidden, props, created: '2026-12-01T00:00:00.000Z', body: Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body)),
+});
+/** 看得到的資料夾裡的一個檔案：圖片或影片。 */
+export const cloudMedia = (name: string, body: Buffer = PICTURE): CloudFile => cloudFile(name, body, {}, false);
+/** 一張很小的圖片。 */
+export const PICTURE = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+
+export const googleWindow = (page: Page): Locator => page.getByRole('dialog', { name: 'Google 的視窗' });
+export const carryOn = (page: Page): Locator => page.getByRole('button', { name: '繼續', exact: true });
+
+/** 在 Google 的視窗選帳號並同意；without 是沒有勾選的權限。 */
+export async function agree(page: Page, email: string, without?: string): Promise<void> {
+  await googleWindow(page).getByLabel('帳號').fill(email);
+  if (without) await googleWindow(page).getByLabel(without).uncheck();
+  await googleWindow(page).getByRole('button', { name: '同意' }).click();
+}
+
+/** 打開看備份的那一頁並登入。 */
+export async function openCloud(page: Page, site: Site, email = MEI): Promise<void> {
+  await page.goto(`${site.url}cloud.html`);
+  await page.getByRole('button', { name: '用 Google 登入' }).click();
+  await agree(page, email);
+  await expect(page.locator('#who')).toHaveText(email);
+}
 
 // ---------------------------------------------------------------- 管理後台
 

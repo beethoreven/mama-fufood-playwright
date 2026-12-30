@@ -1,7 +1,8 @@
 // 測試的舞台：真的後端、真的網頁檔案，都在這台電腦上，跟正式的那一套沒有關係。
 //
 //   瀏覽器 ─ Site（網站的靜態檔）
-//          └ Relay（中繼）─ 後端
+//          ├ Relay（中繼）─ 後端
+//          └ Drive（假的 Google 雲端硬碟）
 //
 // 中繼站在瀏覽器與後端中間：記下每一個請求，也能照案例的需要斷線、不回應，或晚一點才放行。
 
@@ -17,8 +18,8 @@ const BACKEND_DIR = resolve(REPO, process.env.BACKEND_DIR ?? '../router-backend'
 
 export type Seen = { method: string; url: string; headers: http.IncomingHttpHeaders; body: string; status?: number };
 
-/** 照常處理（undefined）、斷線（drop）、收下卻不回應（hang）。 */
-export type Verdict = 'drop' | 'hang' | undefined;
+/** 照常處理（undefined）、斷線（drop）、收下卻不回應（hang）；假的雲端硬碟還可以直接回一個錯誤代碼。 */
+export type Verdict = 'drop' | 'hang' | number | undefined;
 export type Rule = (request: Seen) => Verdict | Promise<Verdict>;
 
 function record(req: http.IncomingMessage): Seen {
@@ -111,6 +112,72 @@ export class Relay {
   close(): Promise<void> { return close(this.#server); }
 }
 
+// ---------------------------------------------------------------- 假的 Google 雲端硬碟
+
+/** 雲端硬碟裡的一個檔案。hidden：在只有 App 讀得到的隱藏區。 */
+export type CloudFile = { id: string; name: string; hidden: boolean; body: Buffer; props: Record<string, string>; created: string };
+
+/** 假的 Google 雲端硬碟，一個帳號一份。只會回答讀取；收到的每一個請求都記下來。 */
+export class Drive {
+  seen: Seen[] = [];
+  rule: Rule = () => undefined;
+  /** 每個帳號放的檔案。 */
+  accounts: Record<string, CloudFile[]> = {};
+  /** 不再有效的授權。 */
+  ended = new Set<string>();
+  /** 清單一頁最多幾個檔案（正式的最多 1000）。 */
+  page = 1000;
+  port = 0;
+  readonly #used = new Set<string>();
+
+  readonly #server = http.createServer(async (req, res) => {
+    const headers = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization', 'Access-Control-Allow-Methods': 'GET, POST, PATCH, PUT, DELETE' };
+    if (req.method === 'OPTIONS') { res.writeHead(204, headers).end(); return; }
+    const seen = record(req);
+    this.seen.push(seen);
+    const answer = (status: number, body: unknown) => {
+      seen.status = status;
+      if (Buffer.isBuffer(body)) res.writeHead(status, { ...headers, 'Content-Type': 'application/octet-stream' }).end(body);
+      else res.writeHead(status, { ...headers, 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+    };
+    const refuse = (status: number, reason: string) => answer(status, { error: { code: status, errors: [{ reason }] } });
+    const verdict = await this.rule(seen);
+    if (verdict === 'hang') return;
+    if (verdict === 'drop') { req.socket.destroy(); return; }
+    if (typeof verdict === 'number') { refuse(verdict, 'test'); return; }
+    const token = seen.headers.authorization?.replace('Bearer ', '') ?? '';
+    const email = /^drive-token:([^:]+):/.exec(token)?.[1];
+    this.#used.add(token);
+    if (!email || this.ended.has(token)) { refuse(401, 'authError'); return; }
+    if (seen.method !== 'GET') { refuse(403, 'only reading is expected'); return; }
+    const files = this.accounts[email] ?? [];
+    const url = new URL(seen.url, 'http://127.0.0.1');
+    const [, id] = /^\/drive\/v3\/files\/([^/]+)$/.exec(url.pathname) ?? [];
+    if (id) {
+      const file = files.find((f) => f.id === decodeURIComponent(id));
+      file && url.searchParams.get('alt') === 'media' ? answer(200, file.body) : refuse(404, 'notFound');
+    } else if (url.pathname === '/drive/v3/files') {
+      const prefix = /name contains '([^']*)'/.exec(url.searchParams.get('q') ?? '')?.[1] ?? '';
+      const found = files.filter((f) => f.hidden === (url.searchParams.get('spaces') === 'appDataFolder') && f.name.startsWith(prefix));
+      const from = Number(url.searchParams.get('pageToken') ?? 0);
+      answer(200, {
+        files: found.slice(from, from + this.page).map((f) => ({ id: f.id, name: f.name, size: String(f.body.length), createdTime: f.created, appProperties: f.props })),
+        ...(from + this.page < found.length ? { nextPageToken: String(from + this.page) } : {}),
+      });
+    } else if (url.pathname === '/drive/v3/about') answer(200, { user: { emailAddress: email, displayName: email.split('@')[0] } });
+    else refuse(404, 'notFound');
+  });
+
+  /** 到現在為止給出去的授權全部失效，像是滿一小時了。 */
+  endTokens(): void { for (const token of this.#used) this.ended.add(token); }
+
+  reset(): void { Object.assign(this, { seen: [], rule: () => undefined, accounts: {}, ended: new Set(), page: 1000 }); this.#used.clear(); }
+
+  get origin(): string { return `http://127.0.0.1:${this.port}`; }
+  async open(): Promise<void> { this.port = await listen(this.#server); }
+  close(): Promise<void> { return close(this.#server); }
+}
+
 // ---------------------------------------------------------------- 網站
 
 const TYPES: Record<string, string> = {
@@ -122,6 +189,7 @@ const TYPES: Record<string, string> = {
 };
 const BASE = '/mama-fufood-web/';
 export const FAKE_GOOGLE = '__google.js';
+const GOOGLE_DRIVE = 'https://www.googleapis.com/drive/v3/';
 
 /**
  * 假的 Google 登入：畫一個帳號欄和一個按鈕，按下去就把那個帳號的憑證交給網頁。
@@ -145,6 +213,37 @@ window.google = { accounts: { id: {
 } } };
 `;
 
+/**
+ * 假的授權視窗，畫在網頁裡：填帳號、勾權限、同意或關掉。知道是誰、又同意過的，跟正式的一樣自己關上。
+ * window.google_window：blocked 是瀏覽器擋下視窗，choose 是一定要重新選帳號。
+ */
+const FAKE_GOOGLE_WINDOW = `
+window.google.accounts.oauth2 = {
+  hasGrantedAllScopes: (answer, ...wanted) => wanted.every((scope) => answer.scope.split(' ').includes(scope)),
+  initTokenClient: (options) => ({ requestAccessToken(asked = {}) {
+    const mode = window.google_window;
+    const give = (email, scopes) => options.callback({ access_token: 'drive-token:' + email + ':' + Math.random(), expires_in: 3599, scope: scopes.join(' ') });
+    if (mode === 'blocked') return void setTimeout(() => options.error_callback({ type: 'popup_failed_to_open' }));
+    if (asked.prompt === '' && mode !== 'choose') return void setTimeout(() => give(asked.login_hint, options.scope.split(' ')));
+    const box = document.createElement('div');
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', 'Google 的視窗');
+    box.innerHTML = '<label>帳號<input></label><button type="button">同意</button><button type="button">關掉視窗</button>';
+    const boxes = options.scope.split(' ').map((scope) => {
+      const label = document.createElement('label'), check = document.createElement('input');
+      Object.assign(check, { type: 'checkbox', checked: true, value: scope });
+      label.append(check, scope.split('/').at(-1));
+      box.append(label);
+      return check;
+    });
+    const [agree, close] = box.querySelectorAll('button');
+    agree.addEventListener('click', () => { box.remove(); give(box.querySelector('input').value, boxes.filter((b) => b.checked).map((b) => b.value)); });
+    close.addEventListener('click', () => { box.remove(); options.error_callback({ type: 'popup_closed' }); });
+    document.body.append(box);
+  } }),
+};
+`;
+
 function swap(text: string, from: string, to: string): string {
   if (!text.includes(from)) throw new Error(`網站改過了，找不到要換成本機位址的地方：${from}`);
   return text.replaceAll(from, () => to);
@@ -161,7 +260,7 @@ export class Site {
   rule: Rule = () => undefined;
   port = 0;
 
-  constructor(readonly relay: Relay) {}
+  constructor(readonly relay: Relay, readonly drive: Drive) {}
 
   readonly #server = http.createServer(async (req, res) => {
     const seen = record(req);
@@ -198,12 +297,14 @@ export class Site {
   }
 
   #read(name: string): Buffer | string | null {
-    if (name === FAKE_GOOGLE) return FAKE_GOOGLE_SCRIPT;
+    if (name === FAKE_GOOGLE) return FAKE_GOOGLE_SCRIPT + FAKE_GOOGLE_WINDOW;
     if (name in this.files) return this.files[name];
     const content = this.original(name);
     if (content === null) return null;
     if (name === 'js/config.js') return `${swap(content.toString('utf8'), this.#backend, this.relay.origin)}\nObject.assign(window.MFF_CONFIG, ${JSON.stringify(this.config)});\n`;
     if (name === 'index.html' || name === 'admin.html') return swap(content.toString('utf8'), this.#backend, this.relay.origin);
+    if (name === 'cloud.html') return swap(swap(content.toString('utf8'), GOOGLE_DRIVE, `${this.drive.origin}/drive/v3/`), this.#backend, this.relay.origin);
+    if (name === 'js/drive.js') return swap(swap(content.toString('utf8'), GOOGLE_DRIVE, `${this.drive.origin}/drive/v3/`), '"https://accounts.google.com/gsi/client"', `"${BASE}${FAKE_GOOGLE}"`);
     if (name === 'js/home.js') return swap(content.toString('utf8'), '"https://accounts.google.com/gsi/client"', `"${BASE}${FAKE_GOOGLE}"`);
     if (name === 'demo-en/home.js') return swap(content.toString('utf8'), '"https://accounts.google.com/gsi/client?hl=en"', `"${BASE}${FAKE_GOOGLE}"`);
     return content;

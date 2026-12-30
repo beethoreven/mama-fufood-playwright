@@ -1,6 +1,6 @@
 {
   "name": "mama-fufood-playwright",
-  "version": "3.10.0",
+  "version": "3.11.0",
   "private": true,
   "description": "媽媽記副食品的端對端測試：網站與管理後台的畫面操作，以及後端的 API",
   "type": "module",
